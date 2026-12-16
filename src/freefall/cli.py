@@ -8,6 +8,7 @@ import errno
 import json
 import os
 import sys
+import threading
 import time
 from contextlib import aclosing
 from pathlib import Path
@@ -714,7 +715,27 @@ def watch_user_input(brain, executor, loop):
     return on_user_input
 
 
-async def _run_async(args, cfg: Config) -> int:
+async def _run_async(
+    args,
+    cfg: Config,
+    *,
+    out_stream: TextIO | None = None,
+    confirm=None,
+    on_event=None,
+    stop_event=None,
+) -> int:
+    """One run, start to finish. The desktop app (`freefall desktop`) calls
+    this with its own log stream, its own confirmation dialog, its stop
+    button and its on-screen companion, so both front ends drive exactly the
+    same session, safety gate and executor.
+
+    out_stream: where the run's log lines go (a TextIO; None: stdout).
+    confirm: async callable(command, verdict) -> bool, asked where the run
+    cannot decide alone (None: the terminal prompt).
+    on_event: called with each OS event just before it is posted, for the
+    companion that draws where the run is about to act.
+    stop_event: a threading.Event; set it to stop the run like Esc twice.
+    """
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
@@ -733,7 +754,7 @@ async def _run_async(args, cfg: Config) -> int:
 
     live = bool(args.live)
     clock = SessionClock()
-    out = Printer(clock)
+    out = Printer(clock, out_stream)
     tele = Telemetry(cfg.runs_dir, clock)
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
@@ -766,6 +787,27 @@ async def _run_async(args, cfg: Config) -> int:
     executor = Executor(exec_backend, clock, killswitch, live=live)
     call_soon = asyncio.get_running_loop().call_soon_threadsafe
 
+    if on_event is not None:
+        # The desktop app's companion: every event, the moment before it is
+        # posted, so it can draw the point the run is about to act on.
+        post_to_os = exec_backend.post
+
+        def post_watched(event):
+            try:
+                on_event(event)
+            except Exception:  # the companion never breaks a run
+                pass
+            return post_to_os(event)
+
+        exec_backend.post = post_watched
+    if stop_event is not None:
+        def watch_stop():
+            while not stop_event.wait(0.2):
+                pass
+            call_soon(killswitch.trigger, "stopped from the app")
+
+        threading.Thread(target=watch_stop, name="freefall-app-stop", daemon=True).start()
+
     def capture_lost() -> None:
         # Block new input immediately. Release held input on the planner
         # thread even if the model never sends another token.
@@ -796,7 +838,7 @@ async def _run_async(args, cfg: Config) -> int:
         threshold=cfg.risk_threshold,
         timeout_s=cfg.risk_timeout_s,
         mode=cfg.risk_check,
-        confirm=terminal_confirm,
+        confirm=confirm or terminal_confirm,
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
         fast_path=cfg.risk_fast_path,
@@ -925,17 +967,17 @@ async def _run_async(args, cfg: Config) -> int:
             + (f": {result.summary}" if result.summary else "")
             + (f" [{result.error}]" if result.error else "")
         )
-    print(
+    out.raw(
         "\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
         "disp=dispatch app=app response fb=feedback"
     )
-    print(timing_table(result.timings))
+    out.raw(timing_table(result.timings))
     cs = capturer.stats
-    print(
+    out.raw(
         f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
         f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else "")
     )
-    print(f"log: {tele.path}")
+    out.raw(f"log: {tele.path}")
     tele.close()
     tasks.close()
     ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
@@ -1368,6 +1410,11 @@ def build_parser() -> argparse.ArgumentParser:
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
+    if sys.platform == "win32":
+        # Windows only: the app is the tray, the task window and the companion.
+        des = sub.add_parser("desktop", help="open the Freefall desktop app (tray, task window, on-screen marks)")
+        des.add_argument("--demo", action="store_true", help="start the offline demo straight away")
+        des.set_defaults(func=cmd_desktop)
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # freefall update check|download (design: src/freefall/update.py)
@@ -1684,6 +1731,13 @@ def cmd_mcp(args):
     from .mcp import run
 
     run(args.http)
+
+
+def cmd_desktop(args) -> int:
+    """The Windows desktop app: tray, task window, companion."""
+    from .desktop import main as desktop_main
+
+    return desktop_main(demo=bool(getattr(args, "demo", False)))
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -22,7 +22,7 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 ## Install
 
-macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases). On Windows you can also run the brain and the desktop app from source today — see [The Windows app](#the-windows-app).
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
@@ -286,6 +286,47 @@ Swift tests run offline (no capture, no microphone, no posted input; one test st
 
 ```bash
 cd app && ./scripts/test.sh                # use this rather than plain `swift test` with only the Command Line Tools
+```
+
+## The Windows app
+
+Windows runs the same brain and the same safety gate as the Mac, with a native-feeling window on top: `freefall desktop`. From source, in PowerShell:
+
+```powershell
+git clone https://github.com/walidboulanouar/freefall; cd freefall
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\freefall.exe desktop            # add --demo to run the offline demo on start
+```
+
+The window holds a task box, a **dry run / live** switch, the run's log, a Stop button and a global hotkey. Nothing acts on its own: a run starts when you submit a task, and live mode asks once before the first line. While a run is going, the companion draws a ring where the next click lands, a dot for a press, a bar for a scroll, and flashes red when the gate refuses a line — on top of everything, and it never takes a click.
+
+Started that way the app keeps its console window. To run it without one, use the windowless interpreter: `.\.venv\Scripts\pythonw.exe -m freefall desktop`.
+
+What the Windows app keeps from the Mac app:
+
+| | |
+| --- | --- |
+| Esc twice | stops the run and releases whatever is held, in every mode |
+| Confirmation | a dialog in front of the window instead of the terminal prompt |
+| Front-app guard | before a keyboard line the brain brings the target app back and refuses the line if it cannot (the same guard the macOS app has) |
+| Dry run | plans and marks the screen, injects nothing |
+| Tray + hotkey | a tray icon whose menu shows, stops and quits; a global hotkey brings the window up (Ctrl+Alt+Space, or Ctrl+Shift+Space / Ctrl+Alt+F9 when another program holds it — the window says which one it got) |
+| Stop button | the same as Esc twice, without reaching for the keyboard |
+
+What it does not have yet, compared with the Mac app: acting through the Accessibility tree (press, focus, insert text) instead of raw input, Private mode that captures one app only, the menu-bar extra, and voice input (`pip install -e ".[voice]"` installs the microphone stack; you still need an STT model or key). The frontmost app is read with `GetForegroundWindow`/`GetWindowThreadProcessId` in `src/freefall/act/focus_win.py`, which is what makes the guard above work on Windows at all.
+
+Everything on the command line works on Windows too — `freefall doctor` shows both displays and what it can and cannot read, `freefall run --provider fake:demo --decider local --text hi` is a scripted dry run with no key:
+
+```powershell
+.\.venv\Scripts\freefall.exe doctor
+.\.venv\Scripts\freefall.exe run --live --text "search for Jev in the browser" --provider openrouter:anthropic/claude-haiku-5.5
+```
+
+The tests that need a desktop skip themselves instead of failing on a machine with none:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_windows_focus.py tests/test_windows_desktop.py -q
 ```
 
 ## Use it from other agents (MCP)
