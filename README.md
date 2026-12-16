@@ -314,7 +314,36 @@ What the Windows app keeps from the Mac app:
 | Tray + hotkey | a tray icon whose menu shows, stops and quits; a global hotkey brings the window up (Ctrl+Alt+Space, or Ctrl+Shift+Space / Ctrl+Alt+F9 when another program holds it — the window says which one it got) |
 | Stop button | the same as Esc twice, without reaching for the keyboard |
 
-What it does not have yet, compared with the Mac app: acting through the Accessibility tree (press, focus, insert text) instead of raw input, Private mode that captures one app only, the menu-bar extra, and voice input (`pip install -e ".[voice]"` installs the microphone stack; you still need an STT model or key). The frontmost app is read with `GetForegroundWindow`/`GetWindowThreadProcessId` in `src/freefall/act/focus_win.py`, which is what makes the guard above work on Windows at all.
+What it does not have yet, compared with the Mac app: Private mode that captures one app only, the menu-bar extra, and voice input (`pip install -e ".[voice]"` installs the microphone stack; you still need an STT model or key). Acting through the element tree is in, see the next section. The frontmost app is read with `GetForegroundWindow`/`GetWindowThreadProcessId` in `src/freefall/act/focus_win.py`, which is what makes the guard above work on Windows at all.
+
+### Elements: UI Automation on Windows
+
+Where the Mac app asks the Accessibility API, the Windows build reads **UI Automation**: the window in front, plus the menus, dialogs and tooltips its process shows. The planner gets the same numbered list the Mac app sends, and the same `press #3` / `type #1 "text"` / `focus #2` lines act on it:
+
+```
+#1 textfield "Search" @612,208
+#2 button "Go" @704,208
+#3 menuitem "File" @88,96
+```
+
+- `press #N` invokes the control's own action (Invoke, Toggle, SelectionItem, ExpandCollapse, then LegacyIAccessible). If the control has none, Freefall clicks its centre — the safety gate still judges the line, and the log says which one happened.
+- `type #N "text"` focuses the control with `SetFocus` and types; if the app refuses focus, it clicks first. Typing goes through the same gate, unicode chunks and Esc-twice watchdog as `type`.
+- A line aimed at an element that has moved, closed or been relabelled is refused with `stale_target` instead of clicking whatever is there now.
+- Disabled controls are listed and refused, not clicked.
+
+Read cost is about 0.1 s per frame for a typical app window (`src/freefall/act/uia_win.py` keeps a cached read on one COM thread, with a deadline and a node cap). A whole-desktop read takes minutes on Windows, so the scope stays "the front window and its popups". If UIA is unavailable the brain prints `elements: UI Automation off` and works from pixels exactly as before. It needs `comtypes` (already a dependency): `src/freefall/act/uia_win.py` builds the client from the typelib inside `UIAutomationCore.dll`.
+
+### Build the Windows programs
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install pyinstaller
+pwsh scripts\build_win.ps1                 # dist\Freefall\ and dist\Freefall-<version>.exe
+pwsh scripts\build_win.ps1 -Installer      # then dist\Freefall-Setup-<version>.exe (needs Inno Setup 6)
+```
+
+`dist\Freefall\` holds `Freefall.exe` (the desktop app, no console), `freefall-cli.exe` (the CLI; the name avoids `Freefall.exe`, which Windows would treat as the same file) and their libraries. `dist\Freefall-<version>.exe` is the same app as one file: no install, it unpacks itself under `%TEMP%` and starts in a few seconds. Both read provider keys from the environment, so set the one you use before starting them (`setx OPENROUTER_API_KEY ...` and a new terminal).
+
+The installer step uses [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`), which installs per user under `%LOCALAPPDATA%\Programs\Freefall` with Start Menu and desktop shortcuts, and adds `Uninstall` to Settings → Apps.
 
 Everything on the command line works on Windows too — `freefall doctor` shows both displays and what it can and cannot read, `freefall run --provider fake:demo --decider local --text hi` is a scripted dry run with no key:
 
@@ -323,10 +352,10 @@ Everything on the command line works on Windows too — `freefall doctor` shows 
 .\.venv\Scripts\freefall.exe run --live --text "search for Jev in the browser" --provider openrouter:anthropic/claude-haiku-5.5
 ```
 
-The tests that need a desktop skip themselves instead of failing on a machine with none:
+The tests that need a desktop skip themselves instead of failing on a machine with none. The element layer has its own tests, which read one real window when there is one:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/test_windows_focus.py tests/test_windows_desktop.py -q
+.\.venv\Scripts\python.exe -m pytest tests/test_windows_focus.py tests/test_windows_desktop.py tests/test_windows_uia.py -q
 ```
 
 ## Use it from other agents (MCP)
