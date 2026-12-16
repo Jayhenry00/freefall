@@ -22,6 +22,9 @@ if SCRIPT is None:
     pytest.skip("install.sh not present", allow_module_level=True)
 
 IS_MAC = sys.platform == "darwin" and shutil.which("hdiutil") is not None
+# The installer is a POSIX shell script: every case that runs it needs `sh`
+# (not on Windows). The cases that only read the script run everywhere.
+needs_sh = pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh not available")
 DMG = "Freefall-macOS.dmg"
 APPIMAGE = "Freefall-linux-x86_64.AppImage"
 
@@ -141,6 +144,7 @@ def test_script_runs_only_from_its_last_line():
     assert not [ln for ln in lines if "sudo" in ln.split("#")[0]]
 
 
+@needs_sh
 def test_good_hash_installs_the_app(tmp_path, mac_release):
     write_sums(mac_release, {DMG: sha256(mac_release / DMG)})
     dest = tmp_path / "Apps"
@@ -154,6 +158,7 @@ def test_good_hash_installs_the_app(tmp_path, mac_release):
     assert not mounted(tmp_path) and not leftovers(tmp_path)
 
 
+@needs_sh
 def test_good_hash_replaces_an_older_install(tmp_path, mac_release):
     write_sums(mac_release, {DMG: sha256(mac_release / DMG).upper()})  # case of the hex does not matter
     dest = tmp_path / "Apps"
@@ -165,6 +170,7 @@ def test_good_hash_replaces_an_older_install(tmp_path, mac_release):
 
 
 @pytest.mark.parametrize("sums", ["bad", "missing", "malformed"])
+@needs_sh
 def test_bad_or_missing_hash_installs_nothing(tmp_path, mac_release, sums):
     good = sha256(mac_release / DMG)
     if sums == "bad":
@@ -181,6 +187,7 @@ def test_bad_or_missing_hash_installs_nothing(tmp_path, mac_release, sums):
     assert not mounted(tmp_path) and not leftovers(tmp_path)
 
 
+@needs_sh
 def test_bad_hash_keeps_the_existing_install(tmp_path, mac_release):
     write_sums(mac_release, {DMG: "0" * 64})
     dest = tmp_path / "Apps"
@@ -191,6 +198,7 @@ def test_bad_hash_keeps_the_existing_install(tmp_path, mac_release):
     assert keep.exists() and sorted(p.name for p in dest.iterdir()) == ["Freefall.app"]
 
 
+@needs_sh
 def test_missing_release_fails(tmp_path):
     release = tmp_path / "empty"
     release.mkdir()
@@ -200,6 +208,7 @@ def test_missing_release_fails(tmp_path):
     assert not dest.exists()
 
 
+@needs_sh
 def test_linux_good_hash_installs_the_appimage(tmp_path, linux_release):
     write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
     dest = tmp_path / "bin"
@@ -211,6 +220,7 @@ def test_linux_good_hash_installs_the_appimage(tmp_path, linux_release):
     assert not leftovers(tmp_path)
 
 
+@needs_sh
 def test_linux_bad_hash_installs_nothing(tmp_path, linux_release):
     write_sums(linux_release, {APPIMAGE: "f" * 64})
     dest = tmp_path / "bin"
@@ -219,11 +229,13 @@ def test_linux_bad_hash_installs_nothing(tmp_path, linux_release):
     assert not (dest / "freefall").exists() and not leftovers(tmp_path)
 
 
+@needs_sh
 def test_linux_other_arch_is_refused(tmp_path, linux_release):
     r = run(tmp_path, linux_release, tmp_path / "bin", FREEFALL_OS="Linux", FREEFALL_ARCH="aarch64")
     assert r.returncode != 0 and "x86_64" in r.stderr
 
 
+@needs_sh
 def test_windows_prints_the_msi_link(tmp_path, linux_release):
     r = run(tmp_path, linux_release, tmp_path / "x", FREEFALL_OS="MINGW64_NT-10.0")
     assert r.returncode == 0
@@ -231,6 +243,7 @@ def test_windows_prints_the_msi_link(tmp_path, linux_release):
     assert not (tmp_path / "x").exists()
 
 
+@needs_sh
 def test_unrendered_template_refuses_to_guess_a_repo(tmp_path):
     if "{{REPO_SLUG}}" not in SCRIPT.read_text(encoding="utf-8"):
         pytest.skip("rendered copy")

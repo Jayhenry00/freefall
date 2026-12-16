@@ -78,7 +78,9 @@ RETARGET_WAIT_S = 0.5
 # Apps a pending click is never typed into, without asking (lower case):
 # password, authorization and Touch ID sheets, Gatekeeper and other system
 # dialogs, notification alerts. CoreServicesUIAgent's real id is
-# com.apple.coreservices.uiagent; both spellings are listed.
+# com.apple.coreservices.uiagent; both spellings are listed. Windows lists
+# executable names there instead (act/focus_win.py): the UAC consent window,
+# the lock and sign-in screens, and Windows Hello.
 ADOPT_NEVER = frozenset(
     {
         "com.apple.securityagent",
@@ -86,6 +88,11 @@ ADOPT_NEVER = frozenset(
         "com.apple.coreservices.uiagent",
         "com.apple.usernotificationcenter",
         "com.apple.localauthentication.uiagent",
+        "consent.exe",
+        "logonui.exe",
+        "lockapp.exe",
+        "winlogon.exe",
+        "credentialuibroker.exe",
     }
 )
 RETARGET_POLL_S = 0.05

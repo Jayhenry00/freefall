@@ -11,11 +11,13 @@ from macOS 14 and may be declined for a process that is not an app with a
 main run loop (the CLI), so when the target is not read back in front the
 app is opened by its bundle id (`/usr/bin/open -b`) and read back again.
 
-macOS only. The frontmost app is read from LaunchServices (`lsappinfo`),
-which is always current: NSWorkspace's frontmostApplication is refreshed on
-the main run loop, which the CLI does not run, so it can be stale. Other
-platforms have no reader (`make_front_app` returns None): no target is
-recorded and keyboard lines go to whichever app has focus, as before.
+macOS reads the frontmost app from LaunchServices (`lsappinfo`), which is
+always current: NSWorkspace's frontmostApplication is refreshed on the main
+run loop, which the CLI does not run, so it can be stale. Windows reads the
+foreground window and the process behind it (`act/focus_win.py`), and
+activates by its own window. Other platforms have no reader
+(`make_front_app` returns None): no target is recorded and keyboard lines go
+to whichever app has focus, as before.
 """
 
 from __future__ import annotations
@@ -142,4 +144,10 @@ def bring_to_front(
 
 
 def make_front_app() -> FrontApp | None:
-    return MacFrontApp() if sys.platform == "darwin" else None
+    if sys.platform == "darwin":
+        return MacFrontApp()
+    if sys.platform == "win32":
+        from .focus_win import WindowsFrontApp
+
+        return WindowsFrontApp()
+    return None

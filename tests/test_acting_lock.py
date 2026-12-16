@@ -6,6 +6,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -54,8 +55,20 @@ def test_another_process_holds_it_until_it_dies():
     finally:
         holder.kill()  # no clean exit: the OS lets go of the lock
         holder.wait(10)
-    with acting.acting():
-        pass
+    assert _lock_is_free(), "the lock was still held after the holder died"
+
+
+def _lock_is_free(timeout_s: float = 5.0) -> bool:
+    """Windows finishes releasing a killed process's byte-range lock a moment
+    after the process is gone, so give it that moment instead of one try."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            with acting.acting():
+                return True
+        except AgentActing:
+            time.sleep(0.02)
+    return False
 
 
 def test_the_lock_is_fixed_per_user_not_per_data_dir(tmp_path, monkeypatch):

@@ -840,11 +840,18 @@ def test_mac_front_pid_is_none_when_lsappinfo_fails(monkeypatch):
     assert MacFrontApp().front_pid() is None
 
 
-def test_only_macos_has_a_front_app_reader(monkeypatch):
-    monkeypatch.setattr(focus.sys, "platform", "win32")
+def test_the_reader_is_chosen_per_platform_and_missing_where_nothing_reads(monkeypatch):
+    monkeypatch.setattr(focus.sys, "platform", "linux")
     assert make_front_app() is None
     monkeypatch.setattr(focus.sys, "platform", "darwin")
     assert isinstance(make_front_app(), MacFrontApp)
+
+
+@pytest.mark.skipif(focus.sys.platform != "win32", reason="the Windows reader needs Windows")
+def test_windows_has_a_front_app_reader():
+    from freefall.act.focus_win import WindowsFrontApp
+
+    assert isinstance(make_front_app(), WindowsFrontApp)
 
 
 # ------------------------------------------------ activation fallback
