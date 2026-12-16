@@ -670,7 +670,7 @@ def cmd_doctor(args) -> int:
     print(f"Voice (speech-to-text): {voice_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
-    print("Agent CLIs signed in on this Mac (their own status command only):")
+    print("Agent CLIs signed in on this computer (their own status command only):")
     for line in agent_accounts_check():
         print(f"  {line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
@@ -847,6 +847,25 @@ async def _run_async(
     from .act.ax import element_chain
     from .act.focus import make_front_app
 
+    # Element table: the app client's push on macOS, UI Automation here. With
+    # it the planner may write `press #N` / `type #N "..."` / `focus #N`, and
+    # the gate can name what Space or Return will press. Without it the run is
+    # coordinates only, as before.
+    ax_chain = None if sys.platform == "win32" else element_chain
+    elements = None
+    uia_source = None
+    if sys.platform == "win32":
+        from .act import uia_win
+
+        if (uia_source := uia_win.local_elements(ring, asyncio.get_running_loop())) is not None:
+            elements = uia_source.store
+            executor.element_actor = uia_win.act
+            executor.announce = on_event
+            ax_chain = uia_win.chain
+            out("elements: UI Automation on (the window in front, its menus and dialogs)")
+        else:
+            out(f"elements: UI Automation off ({uia_win.unavailable_reason()}); coordinates only")
+
     brain = Brain(
         provider=provider,
         decider=decider,
@@ -859,7 +878,8 @@ async def _run_async(
         killswitch=killswitch,
         printer=out,
         cursor=cursor_position,
-        ax_chain=None if sys.platform == "win32" else element_chain,
+        ax_chain=ax_chain,
+        elements=elements,
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
@@ -897,6 +917,8 @@ async def _run_async(
                 tele.close()
                 await aclose_all()
                 capturer.stop()
+                if uia_source is not None:
+                    uia_source.stop()
                 return 2
         else:
             out(
@@ -949,6 +971,8 @@ async def _run_async(
     finally:
         executor.release_all()
         capturer.stop()
+        if uia_source is not None:
+            uia_source.stop()
         if monitor:
             monitor.stop()
         if voice_task:

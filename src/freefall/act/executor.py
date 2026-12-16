@@ -31,11 +31,25 @@ class ExecResult:
 
 
 class Executor:
-    def __init__(self, backend, clock: SessionClock, killswitch: KillSwitch | None = None, live: bool = False):
+    def __init__(
+        self,
+        backend,
+        clock: SessionClock,
+        killswitch: KillSwitch | None = None,
+        live: bool = False,
+        element_actor=None,
+    ):
         self.backend = backend
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
+        # Acts on an element by its id (`el_press`, `el_type`, `el_focus`):
+        # the app client does this on macOS, `act.uia_win.act` here. None =
+        # no element table on this platform.
+        self.element_actor = element_actor
+        # Told where an element action lands, for the companion's overlay: a
+        # pattern press posts no pointer event of its own.
+        self.announce: Callable[[OSEvent], None] | None = None
         self.user_event_count: Callable[[], int] | None = None
         self.held = HeldState()
         # Where the last posted pointer event went, and where the held mouse
@@ -46,9 +60,7 @@ class Executor:
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult:
         res = ExecResult(cmd)
         if cmd.verb in ELEMENT_VERBS:
-            # Only a client that sent the element table can act on its ids.
-            res.error = "element commands need a client with an element table"
-            return res
+            return await self._element(cmd, frame, res)
         if cmd.verb == "open" and self.live:
             # Opening apps and folders is done by the Freefall app client.
             res.error = "open needs the Freefall app client"
@@ -59,6 +71,7 @@ class Executor:
         if cmd.verb not in INPUT_VERBS:
             res.posted_t = self.clock.now()
             return res
+        mapping = None
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
             res.events = plan_events(cmd, mapping, deepcopy(self.held))
@@ -76,9 +89,88 @@ class Executor:
         res.injected = self.live and res.error is None
         return res
 
+    async def _element(self, cmd: Command, frame: Frame | None, res: ExecResult) -> ExecResult:
+        """An element line. Where the platform can act on the control (UI
+        Automation on Windows, the app client on macOS) the press goes to the
+        control itself, without moving the pointer; where the control offers
+        no pattern for it, the same click the pixel layer would send does the
+        job. Dry-run plans that click and posts nothing."""
+        el = cmd.args.get("element")
+        if self.element_actor is None:
+            # Only a client that sent the element table can act on its ids.
+            res.error = "element commands need a client with an element table"
+            return res
+        if not isinstance(el, dict) or not all(k in el for k in ("x", "y", "w", "h")):
+            res.error = "no element table"
+            return res
+        mapping = Mapping.for_frame(frame) if frame is not None else None
+        if mapping is None:
+            res.error = "element command without a screen frame"
+            return res
+        cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
+        gx, gy = mapping.to_global(cx, cy)
+        click = Command("click", {"x": cx, "y": cy, "button": "left", "count": 1}, cmd.raw, cmd.index)
+        type_cmd = (
+            Command("type", {"text": cmd.args["text"]}, cmd.raw, cmd.index) if cmd.verb == "el_type" else None
+        )
+        with_click = cmd.verb in ("el_press", "el_type")
+        if not self.live:
+            try:
+                res.events = plan_events(click, mapping, deepcopy(self.held)) if with_click else []
+                if type_cmd is not None:
+                    res.events += plan_events(type_cmd, mapping, deepcopy(self.held))
+            except Exception as exc:
+                res.error = str(exc)
+                return res
+            res.posted_t = self.clock.now()
+            return res
+        try:
+            action = self.element_actor(el, cmd.verb, gx, gy)
+        except Exception as exc:  # a broken actor must not stop the run
+            res.error = f"element action failed: {exc}"
+            return res
+        if action is None:
+            res.error = "element action failed"
+            return res
+        if not getattr(action, "ok", True):
+            res.error = getattr(action, "error", "") or "element action failed"
+            return res
+        try:
+            res.events = plan_events(click, mapping, deepcopy(self.held)) if getattr(action, "click", False) else []
+            if type_cmd is not None:
+                # The control has focus now (a pattern set it, or the click
+                # just did): the text goes in through the keyboard, so the
+                # user-input and kill-switch checks apply as for `type`.
+                res.events = res.events + plan_events(type_cmd, mapping, deepcopy(self.held))
+        except Exception as exc:
+            res.error = str(exc)
+            return res
+        if not res.events:
+            # The pattern did it, the pointer never moved: the companion still
+            # shows where the run acted, and the browser-style hover states
+            # that make a screenshot react are not needed for an element line.
+            if self.announce is not None:
+                try:
+                    self.announce(OSEvent("mouse_move", gx, gy))
+                except Exception:
+                    pass
+            res.posted_t = self.clock.now()
+            res.injected = True
+            return res
+        try:
+            await self._post_events(res)
+        except BaseException:
+            self.release_all()
+            raise
+        if res.error:
+            self.release_all()
+        res.posted_t = self.clock.now()
+        res.injected = res.error is None
+        return res
+
     async def _post_events(self, res: ExecResult) -> None:
         prev: OSEvent | None = None
-        count = self.user_event_count if self.live and res.command.verb == "type" else None
+        count = self.user_event_count if self.live and res.command.verb in ("type", "el_type") else None
         before = count() if count is not None else 0
         posted = 0
         for index, ev in enumerate(res.events, 1):
