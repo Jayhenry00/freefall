@@ -25,7 +25,12 @@ datas.append((str(ROOT / "protocol" / "freefall-protocol.v1.json"), "protocol"))
 # comtypes builds its UIA client from a typelib at runtime (act/uia_win.py), so
 # the frozen app has to carry the whole package; the generated module itself is
 # written under %LOCALAPPDATA%\Freefall\comtypes-gen on first use.
-hidden = collect_submodules("comtypes") + [
+#
+# "freefall" too, for the same reason: providers/, decide/ and live/ each pick a
+# module with importlib.import_module(f"{__name__}.{name}"), which PyInstaller
+# cannot see, so without this every provider ("not available in this build") and
+# every decider is missing from the frozen app.
+hidden = collect_submodules("comtypes") + collect_submodules("freefall") + [
     "win32timezone",  # pywin32's time helper, imported by name
     "pywintypes",
 ]

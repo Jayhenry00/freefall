@@ -18,7 +18,9 @@ ICON = Path(SPECPATH) / "freefall.ico"
 datas = collect_data_files("freefall", includes=["*.json"])
 datas.append((str(ROOT / "protocol" / "freefall-protocol.v1.json"), "protocol"))
 
-hidden = collect_submodules("comtypes") + ["win32timezone", "pywintypes"]
+# collect_submodules("freefall"): providers/, decide/ and live/ load their module
+# by name at runtime, so PyInstaller has to be told about them explicitly.
+hidden = collect_submodules("comtypes") + collect_submodules("freefall") + ["win32timezone", "pywintypes"]
 
 a = Analysis(
     [str(Path(SPECPATH) / "freefall_desktop.py")],
