@@ -338,12 +338,14 @@ Read cost is about 0.1 s per frame for a typical app window (`src/freefall/act/u
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pyinstaller
 pwsh scripts\build_win.ps1                 # dist\Freefall\ and dist\Freefall-<version>.exe
-pwsh scripts\build_win.ps1 -Installer      # then dist\Freefall-Setup-<version>.exe (needs Inno Setup 6)
+pwsh scripts\build_win.ps1 -Installer      # then dist\Freefall-Setup-<version>.exe
 ```
 
 `dist\Freefall\` holds `Freefall.exe` (the desktop app, no console), `freefall-cli.exe` (the CLI; the name avoids `Freefall.exe`, which Windows would treat as the same file) and their libraries. `dist\Freefall-<version>.exe` is the same app as one file: no install, it unpacks itself under `%TEMP%` and starts in a few seconds. Both read provider keys from the environment, so set the one you use before starting them (`setx OPENROUTER_API_KEY ...` and a new terminal).
 
-The installer step uses [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`), which installs per user under `%LOCALAPPDATA%\Programs\Freefall` with Start Menu and desktop shortcuts, and adds `Uninstall` to Settings → Apps.
+`dist\Freefall-Setup-<version>.exe` is a single file with no prerequisites — the installer is itself a PyInstaller program (`scripts\windows\setup_app.py`, `-Installer` builds it) carrying `dist\Freefall\` as a zip. It installs per user under `%LOCALAPPDATA%\Programs\Freefall` (no admin prompt: nothing goes outside the user's profile), adds a Start Menu entry and a desktop shortcut, and writes the `Uninstall` entry in Settings → Apps, which runs the `Uninstall.exe` it installs (`scripts\windows\uninstall_app.py`). `--target <dir>` installs elsewhere; `--quiet-install` does it without the window, which is what a scripted check uses.
+
+The app allows one window per session (`src/freefall/desktop/instance.py` holds a named mutex): starting it again brings the open window to the front instead of opening a second one with its own run.
 
 Everything on the command line works on Windows too — `freefall doctor` shows both displays and what it can and cannot read, `freefall run --provider fake:demo --decider local --text hi` is a scripted dry run with no key:
 

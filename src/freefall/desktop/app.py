@@ -505,6 +505,12 @@ def main(demo: bool = False) -> int:
     from .._win32 import ensure_dpi_aware
 
     ensure_dpi_aware()  # physical pixels everywhere, as the executor assumes
+    # One window per session: a second start brings the first one forward
+    # instead of opening a second window with its own run.
+    from .instance import claim
+
+    if not claim():
+        return 0
     # The app has no options of its own: it reads the same `run` defaults
     # (provider, decider, capture settings) the command line does.
     run_args = build_parser().parse_args(["run"])

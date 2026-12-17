@@ -15,5 +15,7 @@ build/
 dist/
 # Written by scripts/windows/make_icon.py from app/Resources/AppIcon.icns.
 scripts/windows/freefall.ico
+# Written by scripts/build_win.ps1 so the frozen installer reports the version.
+scripts/windows/_setup_version.py
 .pytest_cache/
 *.sqlite

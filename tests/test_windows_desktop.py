@@ -137,3 +137,42 @@ def test_the_companion_covers_the_virtual_screen_and_takes_no_click():
         companion.close()
     finally:
         root.destroy()
+
+
+@windows_only
+def test_running_window_is_zero_or_a_window_handle():
+    from freefall.desktop.instance import running_window
+
+    assert isinstance(running_window(), int)
+
+
+@windows_only
+def test_a_second_start_declines_while_the_first_holds_the_mutex(tmp_path):
+    """One window per session: the guard is a named mutex, so a second process
+    claims False. Nothing is opened here - the first process only holds it."""
+    import subprocess
+
+    holder = tmp_path / "hold.py"
+    holder.write_text(
+        "import time\n"
+        "from freefall.desktop.instance import claim\n"
+        "print(claim(), flush=True)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    first = subprocess.Popen(
+        [sys.executable, str(holder)], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert first.stdout is not None
+        assert first.stdout.readline().strip() == "True"
+        second = subprocess.run(
+            [sys.executable, "-c", "from freefall.desktop.instance import claim; print(claim())"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert second.stdout.strip() == "False", second.stderr
+    finally:
+        first.kill()
+        first.wait(timeout=30)
