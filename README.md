@@ -328,7 +328,7 @@ Where the Mac app asks the Accessibility API, the Windows build reads **UI Autom
 
 - `press #N` invokes the control's own action (Invoke, Toggle, SelectionItem, ExpandCollapse, then LegacyIAccessible). If the control has none, Freefall clicks its centre — the safety gate still judges the line, and the log says which one happened.
 - `type #N "text"` focuses the control with `SetFocus` and types; if the app refuses focus, it clicks first. Typing goes through the same gate, unicode chunks and Esc-twice watchdog as `type`.
-- A line aimed at an element that has moved, closed or been relabelled is refused with `stale_target` instead of clicking whatever is there now.
+- A line aimed at an element that has moved, closed or been relabelled is refused with `stale_target` instead of clicking whatever is there now. Before refusing, the control is looked for in the window tree the table was read from: Chrome's vertical tab strip, for one, answers `ElementFromPoint` with the scrollable strip itself (`0,0,56,1400`, no children through either tree walker), so a `press` on a tab can only be placed by walking the strip's own tree.
 - Disabled controls are listed and refused, not clicked.
 
 Read cost is about 0.1 s per frame for a typical app window (`src/freefall/act/uia_win.py` keeps a cached read on one COM thread, with a deadline and a node cap). A whole-desktop read takes minutes on Windows, so the scope stays "the front window and its popups". If UIA is unavailable the brain prints `elements: UI Automation off` and works from pixels exactly as before. It needs `comtypes` (already a dependency): `src/freefall/act/uia_win.py` builds the client from the typelib inside `UIAutomationCore.dll`.

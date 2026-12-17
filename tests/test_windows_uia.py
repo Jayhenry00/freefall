@@ -285,3 +285,110 @@ def test_the_reader_answers_on_windows():
 
     assert uia_win.available()
 
+
+# ------------------------------------------------- a press the hit test cannot place
+class FakeRect:
+    def __init__(self, left: int, top: int, right: int, bottom: int):
+        self.left, self.top, self.right, self.bottom = left, top, right, bottom
+
+
+class FakeEl:
+    """Enough of an IUIAutomationElement for the walk: a type, a box, a name,
+    and the children/sibling links the tree walkers hand out."""
+
+    def __init__(self, control_type: int, rect: tuple[int, int, int, int], name: str = "", children=()):
+        self.CurrentControlType = control_type
+        self.CurrentBoundingRectangle = FakeRect(*rect)
+        self.CurrentName = name
+        self.children = list(children)
+        self.siblings: list = [self]
+        self.index = 0
+        for i, child in enumerate(self.children):
+            child.siblings = self.children
+            child.index = i
+
+
+class FakeWalker:
+    def GetFirstChildElement(self, el):
+        return el.children[0] if el.children else None
+
+    def GetNextSiblingElement(self, el):
+        nxt = el.index + 1
+        return el.siblings[nxt] if nxt < len(el.siblings) else None
+
+
+class FakeClient:
+    def __init__(self):
+        self.ControlViewWalker = FakeWalker()
+
+
+@pytest.fixture()
+def fake_client(monkeypatch):
+    from freefall.act import uia_win
+
+    monkeypatch.setattr(uia_win._worker, "client", FakeClient(), raising=False)
+    return uia_win
+
+
+def _tab_or_none(walker_mod, strip, element, gx, gy):
+    return walker_mod._descend(strip, element, gx, gy)
+
+
+def test_a_press_inside_a_container_finds_the_control_it_names(fake_client):
+    """Chrome's vertical tab strip answers ElementFromPoint with the strip
+    itself, and that strip has no children through either tree walker; the table
+    is still read from the window root. The press has to reach the tab."""
+    strip = FakeEl(uia.GROUP, (0, 0, 56, 1400))
+    tab = FakeEl(uia.TAB_ITEM, (12, 155, 44, 185), name="QQ开放平台")
+    below = FakeEl(uia.TAB_ITEM, (12, 187, 44, 217), name="QQ机器人")
+    strip.children = [tab, below]
+    for i, child in enumerate(strip.children):
+        child.siblings, child.index = strip.children, i
+
+    element = {"role": "AXTab", "title": "QQ开放平台"}
+    assert _tab_or_none(fake_client, strip, element, 28.0, 170.0) is tab
+    # The same name is not a match somewhere else: the point decides.
+    assert _tab_or_none(fake_client, strip, element, 28.0, 200.0) is None
+
+
+def test_a_container_that_merely_overlaps_is_not_the_target(fake_client):
+    strip = FakeEl(uia.GROUP, (0, 0, 56, 1400))
+    tab = FakeEl(uia.TAB_ITEM, (0, 0, 12, 12), name="QQ开放平台")  # box far from the point
+    strip.children = [tab]
+    tab.siblings, tab.index = strip.children, 0
+    assert fake_client._descend(strip, {"role": "AXTab", "title": "QQ开放平台"}, 28.0, 170.0) is None
+
+
+def test_a_control_without_a_name_of_its_own_still_answers(fake_client):
+    # The text inside a button has no name; the table named the button.
+    inner = FakeEl(uia.BUTTON, (100, 100, 200, 140), name="")
+    assert fake_client._is_wanted(inner, "AXButton", "Send")
+
+
+def test_a_stale_press_is_tried_once_more(fake_client, monkeypatch):
+    """A tab switch right after a page load landed on a strip that was still
+    scrolling, and a refused line stops the run: one retry is worth it."""
+    answers = [ActionResult(False, "stale_target"), ActionResult()]
+
+    def submit(fn, timeout=None):
+        return True, answers.pop(0)
+
+    monkeypatch.setattr(fake_client._worker, "submit", submit)
+    monkeypatch.setattr(fake_client.time, "sleep", lambda _s: None)
+    res = fake_client.act({"role": "AXTab", "title": "QQ机器人"}, "el_press", 28.0, 202.0)
+    assert res.ok and answers == []
+
+
+def test_a_stale_press_that_stays_stale_is_refused(fake_client, monkeypatch):
+    calls = []
+
+    def submit(fn, timeout=None):
+        calls.append(1)
+        return True, ActionResult(False, "stale_target")
+
+    monkeypatch.setattr(fake_client._worker, "submit", submit)
+    monkeypatch.setattr(fake_client.time, "sleep", lambda _s: None)
+    res = fake_client.act({"role": "AXTab", "title": "QQ机器人"}, "el_press", 28.0, 202.0)
+    assert not res.ok and res.error == "stale_target"
+    assert len(calls) == 2  # one retry, not a loop
+

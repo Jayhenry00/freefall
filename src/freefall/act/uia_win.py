@@ -97,6 +97,18 @@ MAX_WINDOWS = 6
 # A press re-reads the element and walks up to its row or group to match the
 # table's role (a click lands on the text inside a button).
 MAX_MATCH_DEPTH = 6
+# Chrome's vertical tab strip answers ElementFromPoint with the scrollable strip
+# itself, not the tab under the point, so a point that lands on a strip of
+# controls is searched downwards too. Bounded: a strip holds a few dozen tabs.
+MAX_DESCEND_DEPTH = 3
+MAX_DESCEND_NODES = 120
+# A press the point could not resolve is looked for in the window's own tree,
+# the way the table is read. Early exit on the match keeps it to a few nodes.
+MAX_FIND_NODES = 400
+FIND_BUDGET_S = 1.5
+# A strip that is still scrolling looks like a stale target for a moment; one
+# retry after this wait turns that into the press the model meant.
+STALE_RETRY_S = 0.15
 
 GW_OWNER = 4
 DWMWA_CLOAKED = 14
@@ -458,27 +470,86 @@ def _read_nodes_here() -> list[uia.UiaNode]:
 
 
 # ---------------------------------------------------------------------- acting
+def _wants(element: dict) -> tuple[str, str]:
+    return (
+        str(element.get("role") or ""),
+        uia.clean_text(str(element.get("title") or element.get("label") or "")),
+    )
+
+
+def _is_wanted(el, want_role: str, want_name: str) -> bool:
+    """Same role, and the same name when both have one: a control without a
+    name of its own (the text inside a button) still answers."""
+    try:
+        control_type = int(el.CurrentControlType or 0)
+    except Exception:
+        return False
+    if want_role and uia.role(control_type) != want_role:
+        return False
+    if not want_name:
+        return True
+    name = uia.clean_text(_read_text(el, "CurrentName"))
+    return not name or name == want_name
+
+
+def _hit_box(el, gx: float, gy: float) -> bool:
+    try:
+        r = el.CurrentBoundingRectangle
+    except Exception:
+        return False
+    return r.left <= gx <= r.right and r.top <= gy <= r.bottom
+
+
 def _match(candidate, element: dict):
     """The element the table named, from the control under the point: same
     role, and the same name when both have one. Walks up a few parents, since
     a point lands on the text inside a button or the cell inside a row."""
-    want_role = str(element.get("role") or "")
-    want_name = uia.clean_text(str(element.get("title") or element.get("label") or ""))
+    want_role, want_name = _wants(element)
     cur = candidate
     for _ in range(MAX_MATCH_DEPTH):
         if cur is None:
             return None
-        try:
-            control_type = int(cur.CurrentControlType or 0)
-        except Exception:
-            return None
-        if not want_role or uia.role(control_type) == want_role:
-            if not want_name:
-                return cur
-            name = uia.clean_text(_read_text(cur, "CurrentName"))
-            if not name or name == want_name:
-                return cur
+        if _is_wanted(cur, want_role, want_name):
+            return cur
         cur = _parent(cur)
+    return None
+
+
+def _descend(root, element: dict, gx: float, gy: float):
+    """The control the point lands *inside*, when the hit was a container.
+
+    Chrome's vertical tab strip reports the scrollable strip for a point on one
+    of its tabs (`ElementFromPoint` -> AXGroup 0,0,56,1400), so walking up from
+    the hit never reaches the tab; walking down a couple of levels finds it.
+    Bounded, and only a control of the wanted role and name whose box holds the
+    point counts: a container that merely overlaps is not the target."""
+    want_role, want_name = _wants(element)
+    walker = None
+    try:
+        walker = _worker.client.ControlViewWalker
+    except Exception:
+        return None
+    if walker is None:
+        return None
+    seen = 0
+    stack: list[tuple[Any, int]] = [(root, 0)]
+    while stack and seen < MAX_DESCEND_NODES:
+        node, depth = stack.pop()
+        seen += 1
+        if node is not root and _is_wanted(node, want_role, want_name) and _hit_box(node, gx, gy):
+            return node
+        if depth >= MAX_DESCEND_DEPTH:
+            continue
+        try:
+            child = walker.GetFirstChildElement(node)
+        except Exception:
+            child = None
+        while child is not None and seen + len(stack) < MAX_DESCEND_NODES:
+            stack.append((child, depth + 1))
+            try:
+                child = walker.GetNextSiblingElement(child)
+            except Exception:
+                child = None
     return None
 
 
@@ -488,6 +559,70 @@ def _parent(el):
         return walker.GetParentElement(el) if walker else None
     except Exception:
         return None
+
+
+def _find_in_window(hwnd: int, element: dict, gx: float, gy: float):
+    """The element the table named, read from the window's root the way the
+    table itself is read: a control of the wanted role and name whose box holds
+    the point.
+
+    The point is not enough on its own: Chrome's vertical tab strip answers
+    `ElementFromPoint` with the scrollable strip (0,0,56,1400) and that strip has
+    no children at all through either tree walker, while the strip's own tree
+    walk from the window root does reach the tabs. So this is the fallback for a
+    press the hit test could not resolve."""
+    want_role, want_name = _wants(element)
+    try:
+        root = _worker.client.ElementFromHandle(hwnd)
+    except Exception:
+        return None
+    if root is None:
+        return None
+    try:
+        root = root.BuildUpdatedCache(_worker.cache)
+    except Exception:
+        return None
+    deadline = time.monotonic() + FIND_BUDGET_S
+    seen = 0
+    stack: list[tuple[Any, int]] = [(root, 0)]
+    while stack and seen < MAX_FIND_NODES and time.monotonic() < deadline:
+        el, depth = stack.pop()
+        seen += 1
+        try:
+            left, top, right, bottom = _int_rect(el.CachedBoundingRectangle)
+            control_type = int(el.CachedControlType or 0)
+        except Exception:
+            continue
+        if left <= gx <= right and top <= gy <= bottom:
+            if not want_role or uia.role(control_type) == want_role:
+                if not want_name or uia.clean_text(_read_text(el, "CachedName")) == want_name:
+                    return el
+        if depth >= MAX_DEPTH:
+            continue
+        try:
+            kids = el.GetCachedChildren()
+            count = kids.Length if kids else 0
+        except Exception:
+            continue
+        for i in reversed(range(count)):
+            try:
+                stack.append((kids.GetElement(i), depth + 1))
+            except Exception:
+                break
+    return None
+
+
+def _windows_in_front() -> list[int]:
+    """The window in front and the popups its process shows, as the table read
+    sees them."""
+    if user32 is None:
+        return []
+    hwnd = int(user32.GetForegroundWindow() or 0)
+    if not hwnd:
+        return []
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return [hwnd] + [window for window, _layer in popups(pid.value, hwnd)]
 
 
 def _focus(el) -> bool:
@@ -542,11 +677,19 @@ def _press(el) -> bool:
 def act(element: dict, verb: str, gx: float, gy: float, timeout: float = 4.0) -> ActionResult:
     """`el_press`, `el_type` or `el_focus` on the control the table named,
     whose centre is the global point (gx, gy). A pattern failure is not an
-    error: `click` asks the caller to do it with the pointer."""
+    error: `click` asks the caller to do it with the pointer.
+
+    A `stale_target` is retried once after a short wait: it is what a strip
+    that is still scrolling or a page that is still laying out looks like, and a
+    refused line stops the run (a tab switch right after a page load hit this).
+    """
     ok, res = _worker.submit(lambda: _act_here(element, verb, gx, gy), timeout=timeout)
-    if not ok:
-        return ActionResult(False, str(res) or "uia_failed")
-    return res if isinstance(res, ActionResult) else ActionResult(False, "uia_failed")
+    action = res if isinstance(res, ActionResult) else ActionResult(False, "uia_failed" if not ok else str(res))
+    if action.error == "stale_target":
+        time.sleep(STALE_RETRY_S)
+        ok, res = _worker.submit(lambda: _act_here(element, verb, gx, gy), timeout=timeout)
+        action = res if isinstance(res, ActionResult) else ActionResult(False, "uia_failed" if not ok else str(res))
+    return action
 
 
 def _act_here(element: dict, verb: str, gx: float, gy: float) -> ActionResult:
@@ -555,6 +698,17 @@ def _act_here(element: dict, verb: str, gx: float, gy: float) -> ActionResult:
     except Exception:
         return ActionResult(False, "uia_failed")
     target = _match(hit, element)
+    if target is None:
+        # A container answered for the point (a tab strip, a list, a pane): the
+        # control the table named is one of its children.
+        target = _descend(hit, element, gx, gy)
+    if target is None:
+        # A container with no children at all (Chrome's vertical tab strip):
+        # look for the named control in the window tree the table came from.
+        for hwnd in _windows_in_front():
+            target = _find_in_window(hwnd, element, gx, gy)
+            if target is not None:
+                break
     if target is None:
         # The control under the point is not the one the model was shown
         # (the page scrolled, a dialog opened, the table is old).
